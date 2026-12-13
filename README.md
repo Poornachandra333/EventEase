@@ -131,3 +131,14 @@ The EventEase Assistant is powered by Spring AI. It uses context-aware tool call
 - **Backend Tests:** Run `mvn test` in the root directory.
 - **Event Service Tests:** Run `mvn -f event-service\pom.xml test`.
 - **Frontend Build:** Run `npm run build` inside the `/frontend` directory to verify TypeScript compilation.
+
+## Backend Performance Optimizations
+
+The backend includes targeted JPA fetch optimizations that preserve the existing endpoint response structures:
+
+- **Paged event search:** `EventRepository.findAll(Specification, Pageable)` uses `@EntityGraph(attributePaths = "venue")` to fetch the event's to-one venue with each search page. This avoids lazy venue lookups while mapping each result and remains pagination-safe because it does not fetch a collection.
+- **Hibernate lazy batch fetching:** The main application configures `hibernate.default_batch_fetch_size` to `32`. Hibernate can initialize groups of lazy proxies and collections together, reducing round trips in flows that traverse relationships, such as mapping booking items and ticket types. Relationships remain lazy; the batch size is a maximum group size, not a promise that every request uses 32 rows.
+
+**Benchmark status:** No before-and-after latency, query-count, p50, or p95 benchmark is available. The local MySQL container is running, but the EventEase backend container is restarting and no Event Service process is available for a repeatable HTTP comparison. Existing unit tests do not instrument database queries or use a representative persisted dataset. The expected benefit above is based on the query/fetch behavior, not a measured percentage.
+
+**Verification:** `mvn -f event-service\pom.xml -Dtest=EventServiceImplTest test` passed (6 tests). The event-service search test covers page size, page number, and sort behavior; it does not measure SQL query counts. A fresh main-application compile and Hibernate SQL-count check were not completed for this review, so validate batch fetching against a representative database before making query-count claims.
