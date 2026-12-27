@@ -6,9 +6,11 @@ import com.eventease.eventservice.dto.EventSummaryResponse;
 import com.eventease.eventservice.dto.TicketTypeResponse;
 import com.eventease.eventservice.enums.EventStatus;
 import com.eventease.eventservice.security.JwtAuthenticationFilter;
+import com.eventease.eventservice.security.RedisRateLimitingFilter;
 import com.eventease.eventservice.service.EventService;
 import com.eventease.eventservice.service.TicketTypeService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -20,9 +22,14 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.context.TestPropertySource;
 
 import java.util.List;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletRequest;
+import jakarta.servlet.ServletResponse;
 
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -42,6 +49,19 @@ class EventControllerTest {
 
     @MockBean
     private TicketTypeService ticketTypeService;
+
+    @MockBean
+    private RedisRateLimitingFilter redisRateLimitingFilter;
+
+    @BeforeEach
+    void letRequestsReachController() throws Exception {
+        doAnswer(invocation -> {
+            FilterChain chain = invocation.getArgument(2);
+            chain.doFilter(invocation.getArgument(0), invocation.getArgument(1));
+            return null;
+        }).when(redisRateLimitingFilter).doFilter(
+                any(ServletRequest.class), any(ServletResponse.class), any(FilterChain.class));
+    }
 
     @Test
     void eventSearchDefaultsToPublishedAndPreservesSpringPageResponse() throws Exception {
@@ -87,6 +107,17 @@ class EventControllerTest {
                 .andExpect(status().isOk());
 
         verify(eventService).searchEvents(argThat(criteria -> criteria.getStatus() == null));
+    }
+
+    @Test
+    void publicSearchCannotRequestUnpublishedStatuses() throws Exception {
+        given(eventService.searchEvents(org.mockito.ArgumentMatchers.any()))
+                .willReturn(new PageImpl<>(List.of()));
+
+        mockMvc.perform(get("/api/v1/events").param("status", "DRAFT"))
+                .andExpect(status().isOk());
+
+        verify(eventService).searchEvents(argThat(criteria -> criteria.getStatus() == EventStatus.PUBLISHED));
     }
 
     @Test

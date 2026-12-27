@@ -1,6 +1,7 @@
 package com.eventease.config;
 
 import org.apache.kafka.clients.admin.NewTopic;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.TopicBuilder;
@@ -10,6 +11,7 @@ import org.springframework.kafka.config.TopicBuilder;
  * Topics are created with 3 partitions for parallel consumer processing.
  */
 @Configuration
+@ConditionalOnProperty(name = "app.kafka.enabled", havingValue = "true", matchIfMissing = true)
 public class KafkaConfig {
 
     public static final String TOPIC_BOOKING_CREATED = "booking-created";

@@ -1,0 +1,9 @@
+﻿"benchmark","version","invocation","round","dataset_rows","measured_samples","average_ms","p50_ms","p95_ms","p99_ms","sql_statements_avg","select_statements_avg","venue_selects_avg","entity_fetches_avg","collection_fetches_avg","rows_returned_avg","exact_profile_rows_avg","configured_batch_size"
+"knowledge-profile-filter","working-tree","working-tree","unfiltered","1000","25","10.421",,,,,,,,,"1000.00","100.00",
+"knowledge-profile-filter","working-tree","working-tree","database-filtered","1000","25","5.191",,,,,,,,,"110.00","100.00",
+"knowledge-profile-filter","working-tree","working-tree","unfiltered","1000","25","10.277",,,,,,,,,"1000.00","100.00",
+"knowledge-profile-filter","working-tree","working-tree","database-filtered","1000","25","4.557",,,,,,,,,"110.00","100.00",
+"knowledge-profile-filter","working-tree","working-tree","unfiltered","1000","25","8.182",,,,,,,,,"1000.00","100.00",
+"knowledge-profile-filter","working-tree","working-tree","database-filtered","1000","25","3.713",,,,,,,,,"110.00","100.00",
+"knowledge-profile-filter","working-tree","working-tree","unfiltered","1000","75","9.627",,,,,,,,,"1000.00","100.00",
+"knowledge-profile-filter","working-tree","working-tree","database-filtered","1000","75","4.487",,,,,,,,,"110.00","100.00",

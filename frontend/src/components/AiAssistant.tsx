@@ -2,13 +2,18 @@ import React, { useState, useRef, useEffect } from 'react';
 import { sendChatMessage, ChatMessage } from '../api/aiApi';
 import { MessageSquare, X, Send, Minimize2, Maximize2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import axios from 'axios';
+
+type AssistantMessage = ChatMessage & {
+  sources?: Array<{ sourceId: string; title: string; documentType: string }>;
+};
 
 const AiAssistant: React.FC = () => {
   const { isAuthenticated } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
   
-  const [messages, setMessages] = useState<ChatMessage[]>([
+  const [messages, setMessages] = useState<AssistantMessage[]>([
     { role: 'assistant', content: 'Hi there! I am your EventEase Assistant. I can help you find events, check ticket availability, or answer questions about our platform. How can I help you today?' }
   ]);
   const [input, setInput] = useState('');
@@ -43,13 +48,21 @@ const AiAssistant: React.FC = () => {
       // Send conversation history (last 5 messages to save tokens, plus system handles it)
       const recentMessages = newMessages.slice(-5);
       const reply = await sendChatMessage(recentMessages);
-      setMessages([...newMessages, { role: 'assistant', content: reply }]);
-    } catch (err: any) {
-      console.error(err);
+      setMessages([...newMessages, {
+        role: 'assistant',
+        content: reply.response,
+        sources: reply.sources
+      }]);
+    } catch (err: unknown) {
+      const status = axios.isAxiosError(err) ? err.response?.status : undefined;
       setMessages([...newMessages, { 
         role: 'assistant', 
-        content: err.response?.status === 401 || err.response?.status === 403 
+        content: status === 401 || status === 403
           ? "Please log in to chat with me!"
+          : status === 429
+            ? "You have reached the assistant request limit. Please wait a little and try again."
+            : status === 503
+              ? "The assistant or event catalog is temporarily unavailable. Please try again shortly."
           : "Sorry, I'm having trouble connecting right now. Please try again later."
       }]);
     } finally {
@@ -116,6 +129,18 @@ const AiAssistant: React.FC = () => {
                         : 'bg-white text-gray-800 border border-gray-200 rounded-tl-sm shadow-sm'
                     }`}>
                       <p className="text-sm leading-relaxed whitespace-pre-wrap">{msg.content}</p>
+                      {msg.sources && msg.sources.length > 0 && (
+                        <div className="mt-2 border-t border-gray-200 pt-2">
+                          <p className="text-xs font-medium text-gray-500">Sources</p>
+                          <ul className="mt-1 space-y-1">
+                            {msg.sources.map((source) => (
+                              <li key={source.sourceId} className="text-xs text-gray-600">
+                                {source.title} <span className="text-gray-400">({source.documentType})</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
                     </div>
                   </div>
                 ))}

@@ -97,7 +97,7 @@ public class PaymentServiceImpl implements PaymentService {
         Payment paymentToPersist = Objects.requireNonNull(payment);
         paymentRepository.saveAndFlush(paymentToPersist);
 
-        log.info("Initiating payment for booking: {} with orderId: {}", booking.getBookingReference(), orderId);
+        log.info("Initiating payment for booking");
 
         // Call payment gateway (protected by Circuit Breaker + Retry)
         Map<String, String> gatewayResponse = paymentGatewayService.initiatePayment(orderId, booking.getTotalAmount());
@@ -107,7 +107,7 @@ public class PaymentServiceImpl implements PaymentService {
             payment.setPaymentGatewayId(gatewayResponse.get("gatewayPaymentId"));
             payment.setStatus(PaymentStatus.SUCCESS);
             booking.setStatus(BookingStatus.CONFIRMED);
-            log.info("Payment SUCCESS for booking: {} gateway_id: {}", booking.getBookingReference(), payment.getPaymentGatewayId());
+            log.info("Payment completed successfully");
         } else {
             payment.setStatus(PaymentStatus.FAILED);
             payment.setFailureReason(gatewayResponse.getOrDefault("errorMessage", "Payment declined by gateway"));
@@ -115,7 +115,7 @@ public class PaymentServiceImpl implements PaymentService {
             booking.setCancelledAt(LocalDateTime.now());
             booking.getItems().forEach(item ->
                     ticketInventoryRepository.release(item.getTicketType().getId(), item.getQuantity()));
-            log.warn("Payment FAILED for booking: {} reason: {}", booking.getBookingReference(), payment.getFailureReason());
+            log.warn("Payment attempt failed");
         }
 
         paymentRepository.save(payment);
@@ -165,7 +165,7 @@ public class PaymentServiceImpl implements PaymentService {
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "No successful payment found for booking ID: " + bookingId + " to refund"));
 
-        log.info("Processing refund for booking: {} payment: {}", bookingId, payment.getOrderId());
+        log.info("Processing refund");
 
         Map<String, String> refundResult = paymentGatewayService.refundPayment(
                 payment.getPaymentGatewayId(), payment.getAmount());
@@ -175,7 +175,7 @@ public class PaymentServiceImpl implements PaymentService {
             paymentRepository.save(payment);
         }
 
-        log.info("Refund processed for booking: {} refund_id: {}", bookingId, refundResult.get("refundId"));
+        log.info("Refund processed successfully");
         return refundResult;
     }
 }

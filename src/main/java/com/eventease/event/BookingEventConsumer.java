@@ -2,6 +2,7 @@ package com.eventease.event;
 
 import com.eventease.config.KafkaConfig;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Service;
 
@@ -13,6 +14,7 @@ import org.springframework.stereotype.Service;
  */
 @Slf4j
 @Service
+@ConditionalOnProperty(name = "app.kafka.enabled", havingValue = "true", matchIfMissing = true)
 public class BookingEventConsumer {
 
     @KafkaListener(
@@ -21,15 +23,7 @@ public class BookingEventConsumer {
             containerFactory = "kafkaListenerContainerFactory"
     )
     public void handleBookingCreated(BookingCreatedEvent event) {
-        log.info("====== NOTIFICATION: BOOKING CONFIRMATION ======");
-        log.info("Booking Reference : {}", event.getBookingReference());
-        log.info("Customer          : {} ({})", event.getUserName(), event.getUserEmail());
-        log.info("Event             : {}", event.getEventTitle());
-        log.info("Total Amount      : ₹{}", event.getTotalAmount());
-        log.info("Total Tickets     : {}", event.getTotalTickets());
-        log.info("Booked At         : {}", event.getBookedAt());
-        log.info(">> Simulating email dispatch to: {}", event.getUserEmail());
-        log.info("================================================");
+        log.info("Consumed booking-created notification event");
     }
 
     @KafkaListener(
@@ -38,13 +32,7 @@ public class BookingEventConsumer {
             containerFactory = "kafkaListenerContainerFactory"
     )
     public void handleBookingCancelled(BookingCancelledEvent event) {
-        log.info("====== NOTIFICATION: BOOKING CANCELLATION ======");
-        log.info("Booking Reference : {}", event.getBookingReference());
-        log.info("Customer          : {} ({})", event.getUserName(), event.getUserEmail());
-        log.info("Event             : {}", event.getEventTitle());
-        log.info("Cancelled At      : {}", event.getCancelledAt());
-        log.info(">> Simulating cancellation email to: {}", event.getUserEmail());
-        log.info("================================================");
+        log.info("Consumed booking-cancelled notification event");
     }
 
     @KafkaListener(
@@ -53,14 +41,6 @@ public class BookingEventConsumer {
             containerFactory = "kafkaListenerContainerFactory"
     )
     public void handlePaymentProcessed(PaymentProcessedEvent event) {
-        log.info("====== NOTIFICATION: PAYMENT UPDATE ======");
-        log.info("Booking Reference : {}", event.getBookingReference());
-        log.info("Order ID          : {}", event.getOrderId());
-        log.info("Customer          : {} ({})", event.getUserName(), event.getUserEmail());
-        log.info("Amount            : ₹{}", event.getAmount());
-        log.info("Payment Status    : {}", event.getPaymentStatus());
-        log.info("Processed At      : {}", event.getProcessedAt());
-        log.info(">> Simulating payment notification to: {}", event.getUserEmail());
-        log.info("==========================================");
+        log.info("Consumed payment-processed notification event");
     }
 }

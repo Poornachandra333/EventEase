@@ -22,10 +22,15 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.validation.annotation.Validated;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Size;
 
 import java.time.LocalDate;
 
 @RestController
+@Validated
 @RequestMapping("/api/v1/events")
 public class EventController {
 
@@ -42,17 +47,17 @@ public class EventController {
 
     @GetMapping
     public ResponseEntity<Page<EventSummaryResponse>> searchEvents(
-            @RequestParam(required = false) String title,
-            @RequestParam(required = false) String category,
-            @RequestParam(required = false) String city,
+            @RequestParam(required = false) @Size(max = 100) String title,
+            @RequestParam(required = false) @Size(max = 100) String category,
+            @RequestParam(required = false) @Size(max = 100) String city,
             @RequestParam(required = false) EventStatus status,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate eventDate,
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "10") int size,
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "10") @Min(1) @Max(100) int size,
             @RequestParam(defaultValue = "eventDate,asc") String sort,
             Authentication authentication) {
         EventStatus visibleStatus = status;
-        if (!isAdmin(authentication) && visibleStatus == null) {
+        if (!isAdmin(authentication) && visibleStatus != EventStatus.PUBLISHED) {
             visibleStatus = EventStatus.PUBLISHED;
         }
         EventSearchCriteria criteria = EventSearchCriteria.builder()
