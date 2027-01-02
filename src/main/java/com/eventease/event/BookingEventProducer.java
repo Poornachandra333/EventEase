@@ -1,8 +1,10 @@
 package com.eventease.event;
 
 import com.eventease.config.KafkaConfig;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
 import org.springframework.stereotype.Service;
@@ -10,78 +12,69 @@ import org.springframework.stereotype.Service;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * Kafka producer service responsible for publishing booking and payment domain events.
- * Uses booking reference as the message key to ensure ordering per booking.
+ * Event producer service responsible for publishing booking and payment domain events.
+ * Uses Kafka when app.kafka.enabled=true, or falls back to Spring's in-process
+ * ApplicationEventPublisher when Kafka is disabled.
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class BookingEventProducer {
 
-    private final KafkaTemplate<String, Object> kafkaTemplate;
+    private final ObjectProvider<KafkaTemplate<String, Object>> kafkaTemplateProvider;
+    private final ApplicationEventPublisher applicationEventPublisher;
+    private final boolean kafkaEnabled;
+
+    public BookingEventProducer(
+            ObjectProvider<KafkaTemplate<String, Object>> kafkaTemplateProvider,
+            ApplicationEventPublisher applicationEventPublisher,
+            @Value("${app.kafka.enabled:true}") boolean kafkaEnabled) {
+        this.kafkaTemplateProvider = kafkaTemplateProvider;
+        this.applicationEventPublisher = applicationEventPublisher;
+        this.kafkaEnabled = kafkaEnabled;
+    }
 
     /**
-     * Publishes a BookingCreatedEvent to the booking-created topic.
+     * Publishes a BookingCreatedEvent to Kafka or the in-process event bus.
      */
     public void publishBookingCreated(BookingCreatedEvent event) {
-        log.info("Publishing BookingCreatedEvent for reference: {}", event.getBookingReference());
-
-        CompletableFuture<SendResult<String, Object>> future =
-                kafkaTemplate.send(KafkaConfig.TOPIC_BOOKING_CREATED, event.getBookingReference(), event);
-
-        future.whenComplete((result, ex) -> {
-            if (ex != null) {
-                log.error("Failed to publish BookingCreatedEvent for reference: {}. Error: {}",
-                        event.getBookingReference(), ex.getMessage());
-            } else {
-                log.info("Successfully published BookingCreatedEvent for reference: {} to partition: {} with offset: {}",
-                        event.getBookingReference(),
-                        result.getRecordMetadata().partition(),
-                        result.getRecordMetadata().offset());
-            }
-        });
+        publish(KafkaConfig.TOPIC_BOOKING_CREATED, event.getBookingReference(), event, "booking-created");
     }
 
     /**
-     * Publishes a BookingCancelledEvent to the booking-cancelled topic.
+     * Publishes a BookingCancelledEvent to Kafka or the in-process event bus.
      */
     public void publishBookingCancelled(BookingCancelledEvent event) {
-        log.info("Publishing BookingCancelledEvent for reference: {}", event.getBookingReference());
-
-        CompletableFuture<SendResult<String, Object>> future =
-                kafkaTemplate.send(KafkaConfig.TOPIC_BOOKING_CANCELLED, event.getBookingReference(), event);
-
-        future.whenComplete((result, ex) -> {
-            if (ex != null) {
-                log.error("Failed to publish BookingCancelledEvent for reference: {}. Error: {}",
-                        event.getBookingReference(), ex.getMessage());
-            } else {
-                log.info("Successfully published BookingCancelledEvent for reference: {} to partition: {} with offset: {}",
-                        event.getBookingReference(),
-                        result.getRecordMetadata().partition(),
-                        result.getRecordMetadata().offset());
-            }
-        });
+        publish(KafkaConfig.TOPIC_BOOKING_CANCELLED, event.getBookingReference(), event, "booking-cancelled");
     }
 
     /**
-     * Publishes a PaymentProcessedEvent to the payment-processed topic.
+     * Publishes a PaymentProcessedEvent to Kafka or the in-process event bus.
      */
     public void publishPaymentProcessed(PaymentProcessedEvent event) {
-        log.info("Publishing PaymentProcessedEvent for order: {}", event.getOrderId());
+        publish(KafkaConfig.TOPIC_PAYMENT_PROCESSED, event.getBookingReference(), event, "payment-processed");
+    }
 
-        CompletableFuture<SendResult<String, Object>> future =
-                kafkaTemplate.send(KafkaConfig.TOPIC_PAYMENT_PROCESSED, event.getBookingReference(), event);
+    private void publish(String topic, String key, Object event, String label) {
+        if (!kafkaEnabled) {
+            log.info("Publishing {} notification event in-process", label);
+            applicationEventPublisher.publishEvent(event);
+            return;
+        }
 
+        KafkaTemplate<String, Object> kafkaTemplate = kafkaTemplateProvider.getIfAvailable();
+        if (kafkaTemplate == null) {
+            log.warn("KafkaTemplate unavailable; publishing {} notification event in-process", label);
+            applicationEventPublisher.publishEvent(event);
+            return;
+        }
+
+        log.info("Publishing {} notification event", label);
+        CompletableFuture<SendResult<String, Object>> future = kafkaTemplate.send(topic, key, event);
         future.whenComplete((result, ex) -> {
             if (ex != null) {
-                log.error("Failed to publish PaymentProcessedEvent for order: {}. Error: {}",
-                        event.getOrderId(), ex.getMessage());
+                log.error("Failed to publish {} notification event", label);
             } else {
-                log.info("Successfully published PaymentProcessedEvent for order: {} to partition: {} with offset: {}",
-                        event.getOrderId(),
-                        result.getRecordMetadata().partition(),
-                        result.getRecordMetadata().offset());
+                log.info("Published {} notification event", label);
             }
         });
     }

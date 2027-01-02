@@ -1,16 +1,16 @@
 package com.eventease.security;
 
-import com.eventease.config.RateLimitingConfig;
+import com.eventease.config.RateLimitProperties;
+import com.eventease.exception.ErrorResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.github.bucket4j.Bandwidth;
-import io.github.bucket4j.Bucket;
-import io.github.bucket4j.ConsumptionProbe;
-import io.github.bucket4j.Refill;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.lang.NonNull;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -18,31 +18,49 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
-import java.time.Duration;
-import java.util.LinkedHashMap;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.LocalDateTime;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.UUID;
 
-/**
- * Rate limiting filter using the Token Bucket algorithm (Bucket4j).
- * Applies per-client rate limits based on identity:
- * - Authenticated users: identified by email, 20 req/min
- * - Anonymous users: identified by IP address, 10 req/min
- *
- * Returns HTTP 429 Too Many Requests when limit is exceeded,
- * with Retry-After header and X-Rate-Limit-Remaining header on all responses.
- */
-@Slf4j
 @Component
+@Slf4j
 public class RateLimitingFilter extends OncePerRequestFilter {
 
-    private final ConcurrentHashMap<String, Bucket> bucketCache = new ConcurrentHashMap<>();
-    private final RateLimitingConfig rateLimitingConfig;
-    private final ObjectMapper objectMapper;
+    private static final DefaultRedisScript<List> WINDOW_SCRIPT = new DefaultRedisScript<>("""
+            local clock = redis.call('TIME')
+            local now = (tonumber(clock[1]) * 1000) + math.floor(tonumber(clock[2]) / 1000)
+            local window = tonumber(ARGV[1])
+            local limit = tonumber(ARGV[2])
+            redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)
+            local count = redis.call('ZCARD', KEYS[1])
+            if count < limit then
+              redis.call('ZADD', KEYS[1], now, ARGV[3])
+              redis.call('PEXPIRE', KEYS[1], window)
+              return {1, limit - count - 1, 0}
+            end
+            local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+            local retry = window - (now - tonumber(oldest[2]))
+            return {0, 0, math.max(1, retry)}
+            """, List.class);
 
-    public RateLimitingFilter(RateLimitingConfig rateLimitingConfig, ObjectMapper objectMapper) {
-        this.rateLimitingConfig = rateLimitingConfig;
+    private final RateLimitProperties properties;
+    private final StringRedisTemplate redisTemplate;
+    private final ObjectMapper objectMapper;
+    private final TrustedClientIpResolver clientIpResolver;
+
+    public RateLimitingFilter(
+            RateLimitProperties properties,
+            StringRedisTemplate redisTemplate,
+            ObjectMapper objectMapper,
+            TrustedClientIpResolver clientIpResolver) {
+        this.properties = properties;
+        this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
+        this.clientIpResolver = clientIpResolver;
     }
 
     @Override
@@ -50,71 +68,121 @@ public class RateLimitingFilter extends OncePerRequestFilter {
             @NonNull HttpServletRequest request,
             @NonNull HttpServletResponse response,
             @NonNull FilterChain filterChain) throws ServletException, IOException {
-
-        // Skip rate limiting for actuator and swagger endpoints
         String path = request.getRequestURI();
-        if (path.startsWith("/actuator") || path.startsWith("/swagger-ui") || path.startsWith("/v3/api-docs")) {
+        if (isInfrastructurePath(path) || "OPTIONS".equalsIgnoreCase(request.getMethod())) {
             filterChain.doFilter(request, response);
             return;
         }
 
-        String clientId = resolveClientId(request);
-        Bucket bucket = bucketCache.computeIfAbsent(clientId, this::createBucket);
-
-        ConsumptionProbe probe = bucket.tryConsumeAndReturnRemaining(1);
-
-        response.addHeader("X-Rate-Limit-Remaining", String.valueOf(probe.getRemainingTokens()));
-
-        if (probe.isConsumed()) {
-            filterChain.doFilter(request, response);
-        } else {
-            long waitTimeSeconds = probe.getNanosToWaitForRefill() / 1_000_000_000;
-            response.setStatus(429);
-            response.setContentType("application/json");
-            response.addHeader("Retry-After", String.valueOf(waitTimeSeconds));
-
-            Map<String, Object> errorBody = new LinkedHashMap<>();
-            errorBody.put("status", 429);
-            errorBody.put("error", "Too Many Requests");
-            errorBody.put("message", "Rate limit exceeded. Please retry after " + waitTimeSeconds + " seconds.");
-            errorBody.put("path", request.getRequestURI());
-
-            response.getWriter().write(objectMapper.writeValueAsString(errorBody));
-
-            log.warn("Rate limit exceeded for client: {} on path: {}", clientId, path);
+        String category = categoryFor(path, request.getMethod());
+        String identity = identityFor(request);
+        String key = "eventease:ratelimit:v1:" + category + ":" + hash(identity);
+        long windowMillis = properties.getWindow().toMillis();
+        int limit = properties.limitFor(category);
+        if (windowMillis <= 0 || limit <= 0) {
+            throw new IllegalStateException("Rate limit window and policy limits must be positive");
         }
+
+        List<?> result;
+        try {
+            result = redisTemplate.execute(WINDOW_SCRIPT, List.of(key),
+                    Long.toString(windowMillis), Integer.toString(limit), UUID.randomUUID().toString());
+        } catch (DataAccessException exception) {
+            log.error("Redis rate-limit check failed; rejecting request ({})",
+                    exception.getClass().getSimpleName());
+            writeError(request, response, HttpServletResponse.SC_SERVICE_UNAVAILABLE,
+                    "Request protection is temporarily unavailable. Please retry later.", null);
+            return;
+        }
+        if (result == null || result.size() != 3) {
+            log.error("Redis rate-limit check returned an invalid result; rejecting request");
+            writeError(request, response, HttpServletResponse.SC_SERVICE_UNAVAILABLE,
+                    "Request protection is temporarily unavailable. Please retry later.", null);
+            return;
+        }
+        long allowed = ((Number) result.get(0)).longValue();
+        long remaining = ((Number) result.get(1)).longValue();
+        long retryMillis = ((Number) result.get(2)).longValue();
+        response.setHeader("X-Rate-Limit-Remaining", Long.toString(remaining));
+        if (allowed == 0) {
+            long retrySeconds = Math.max(1, (retryMillis + 999) / 1000);
+            writeError(request, response, 429,
+                    "Rate limit exceeded. Please retry later.", retrySeconds);
+            return;
+        }
+        filterChain.doFilter(request, response);
     }
 
-    /**
-     * Resolves client identity — uses authenticated user email or falls back to IP address.
-     */
-    private String resolveClientId(HttpServletRequest request) {
+    private String categoryFor(String path, String method) {
+        String normalizedPath = path.toLowerCase();
+        if (normalizedPath.matches(".*/auth/(register|forgot-password|reset-password)(/.*)?")) {
+            return "registration";
+        }
+        if (normalizedPath.startsWith("/api/v1/auth/")) {
+            return "auth";
+        }
+        if (normalizedPath.startsWith("/api/v1/ai/")) {
+            return "ai";
+        }
+        if (normalizedPath.startsWith("/api/v1/bookings/")
+                || normalizedPath.equals("/api/v1/bookings")
+                || normalizedPath.startsWith("/api/v1/payments/")) {
+            return "booking-payment";
+        }
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication != null && authentication.getAuthorities().stream()
+                .anyMatch(authority -> "ROLE_ADMIN".equals(authority.getAuthority()))) {
+            return "admin";
+        }
+        if (normalizedPath.startsWith("/api/v1/admin/")
+                || (normalizedPath.startsWith("/api/v1/venues")
+                && !"GET".equalsIgnoreCase(method))) {
+            return "admin";
+        }
+        return "public-catalog";
+    }
+
+    private String identityFor(HttpServletRequest request) {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         if (authentication != null && authentication.isAuthenticated()
-                && !"anonymousUser".equals(authentication.getPrincipal())) {
+                && !"anonymousUser".equals(authentication.getName())) {
             return "user:" + authentication.getName();
         }
-
-        String xForwardedFor = request.getHeader("X-Forwarded-For");
-        if (xForwardedFor != null && !xForwardedFor.isEmpty()) {
-            return "ip:" + xForwardedFor.split(",")[0].trim();
-        }
-        return "ip:" + request.getRemoteAddr();
+        return "ip:" + clientIpResolver.resolve(request.getRemoteAddr(), request.getHeader("X-Forwarded-For"));
     }
 
-    /**
-     * Creates a new token bucket for the given client.
-     * Authenticated users get higher limits than anonymous users.
-     */
-    private Bucket createBucket(String clientId) {
-        int rpm;
-        if (clientId.startsWith("user:")) {
-            rpm = rateLimitingConfig.getAuthenticatedRpm();
-        } else {
-            rpm = rateLimitingConfig.getAnonymousRpm();
-        }
+    private boolean isInfrastructurePath(String path) {
+        return path.startsWith("/actuator") || path.startsWith("/swagger-ui")
+                || path.startsWith("/v3/api-docs");
+    }
 
-        Bandwidth limit = Bandwidth.classic(rpm, Refill.greedy(rpm, Duration.ofMinutes(1)));
-        return Bucket.builder().addLimit(limit).build();
+    private String hash(String identity) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(identity.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is unavailable", exception);
+        }
+    }
+
+    private void writeError(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            int status,
+            String message,
+            Long retryAfterSeconds) throws IOException {
+        ErrorResponse error = ErrorResponse.builder()
+                .timestamp(LocalDateTime.now())
+                .status(status)
+                .error(status == 429 ? "Too Many Requests" : "Service Unavailable")
+                .message(message)
+                .path(request.getRequestURI())
+                .build();
+        response.setStatus(status);
+        response.setContentType("application/json");
+        if (retryAfterSeconds != null) {
+            response.setHeader("Retry-After", Long.toString(retryAfterSeconds));
+        }
+        objectMapper.writeValue(response.getOutputStream(), error);
     }
 }

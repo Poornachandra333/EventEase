@@ -34,7 +34,7 @@ public class MockRazorpayService implements PaymentGatewayService {
     @CircuitBreaker(name = "paymentService", fallbackMethod = "initiatePaymentFallback")
     @Retry(name = "paymentService")
     public Map<String, String> initiatePayment(String orderId, BigDecimal amount) {
-        log.info("MockRazorpay: Initiating payment for order: {} amount: ₹{}", orderId, amount);
+        log.info("Mock payment attempt started");
 
         simulateNetworkLatency();
 
@@ -46,13 +46,13 @@ public class MockRazorpayService implements PaymentGatewayService {
             String gatewayPaymentId = "pay_" + UUID.randomUUID().toString().substring(0, 14);
             response.put("gatewayPaymentId", gatewayPaymentId);
             response.put("status", "SUCCESS");
-            log.info("MockRazorpay: Payment SUCCESS for order: {} gateway_id: {}", orderId, gatewayPaymentId);
+            log.info("Mock payment succeeded");
         } else {
             response.put("gatewayPaymentId", null);
             response.put("status", "FAILED");
             response.put("errorCode", "PAYMENT_DECLINED");
             response.put("errorMessage", "Payment was declined by the bank");
-            log.warn("MockRazorpay: Payment FAILED for order: {} — simulated failure", orderId);
+            log.warn("Mock payment failed");
         }
 
         return response;
@@ -62,7 +62,7 @@ public class MockRazorpayService implements PaymentGatewayService {
     @CircuitBreaker(name = "paymentService", fallbackMethod = "verifyPaymentFallback")
     @Retry(name = "paymentService")
     public Map<String, String> verifyPayment(String paymentGatewayId) {
-        log.info("MockRazorpay: Verifying payment: {}", paymentGatewayId);
+        log.info("Verifying mock payment");
 
         simulateNetworkLatency();
 
@@ -78,7 +78,7 @@ public class MockRazorpayService implements PaymentGatewayService {
     @CircuitBreaker(name = "paymentService", fallbackMethod = "refundPaymentFallback")
     @Retry(name = "paymentService")
     public Map<String, String> refundPayment(String paymentGatewayId, BigDecimal amount) {
-        log.info("MockRazorpay: Processing refund for payment: {} amount: ₹{}", paymentGatewayId, amount);
+        log.info("Processing mock refund");
 
         simulateNetworkLatency();
 
@@ -89,7 +89,7 @@ public class MockRazorpayService implements PaymentGatewayService {
         response.put("amount", amount.toPlainString());
         response.put("status", "REFUNDED");
 
-        log.info("MockRazorpay: Refund SUCCESS for payment: {} refund_id: {}", paymentGatewayId, refundId);
+        log.info("Mock refund succeeded");
         return response;
     }
 
@@ -97,8 +97,7 @@ public class MockRazorpayService implements PaymentGatewayService {
 
     @SuppressWarnings("unused")
     private Map<String, String> initiatePaymentFallback(String orderId, BigDecimal amount, Throwable throwable) {
-        log.error("Circuit Breaker OPEN: Payment gateway unavailable for order: {}. Fallback triggered. Error: {}",
-                orderId, throwable.getMessage());
+        log.error("Payment gateway is unavailable; circuit-breaker fallback was used");
 
         Map<String, String> fallback = new HashMap<>();
         fallback.put("orderId", orderId);
@@ -110,7 +109,7 @@ public class MockRazorpayService implements PaymentGatewayService {
 
     @SuppressWarnings("unused")
     private Map<String, String> verifyPaymentFallback(String paymentGatewayId, Throwable throwable) {
-        log.error("Circuit Breaker OPEN: Cannot verify payment: {}. Error: {}", paymentGatewayId, throwable.getMessage());
+        log.error("Payment verification is unavailable; circuit-breaker fallback was used");
 
         Map<String, String> fallback = new HashMap<>();
         fallback.put("gatewayPaymentId", paymentGatewayId);
@@ -121,7 +120,7 @@ public class MockRazorpayService implements PaymentGatewayService {
 
     @SuppressWarnings("unused")
     private Map<String, String> refundPaymentFallback(String paymentGatewayId, BigDecimal amount, Throwable throwable) {
-        log.error("Circuit Breaker OPEN: Cannot process refund for: {}. Error: {}", paymentGatewayId, throwable.getMessage());
+        log.error("Refund processing is unavailable; circuit-breaker fallback was used");
 
         Map<String, String> fallback = new HashMap<>();
         fallback.put("gatewayPaymentId", paymentGatewayId);

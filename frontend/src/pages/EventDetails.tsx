@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { getEventById } from '../api/eventApi';
 import { getTicketTypesByEvent } from '../api/ticketApi';
@@ -22,6 +22,7 @@ const EventDetails: React.FC = () => {
   const [quantity, setQuantity] = useState<number>(1);
   const [bookingLoading, setBookingLoading] = useState(false);
   const [bookingError, setBookingError] = useState('');
+  const bookingIdempotencyKey = useRef<string | null>(null);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -59,9 +60,11 @@ const EventDetails: React.FC = () => {
     setBookingError('');
     
     try {
+      bookingIdempotencyKey.current ??= crypto.randomUUID();
       const response = await createBooking({
         eventId: Number(id),
-        items: [{ ticketTypeId: Number(selectedTicketId), quantity }]
+        items: [{ ticketTypeId: Number(selectedTicketId), quantity }],
+        idempotencyKey: bookingIdempotencyKey.current
       });
       navigate(`/payment/${response.id}`);
     } catch (err: any) {

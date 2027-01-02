@@ -29,7 +29,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     public JwtAuthenticationFilter(@Value("${app.jwt.secret}") String secret) {
         byte[] keyBytes = secret.getBytes(StandardCharsets.UTF_8);
         if (keyBytes.length < 32) {
-            keyBytes = java.util.Arrays.copyOf(keyBytes, 32);
+            throw new IllegalArgumentException("JWT secret must contain at least 32 bytes");
         }
         this.signingKey = Keys.hmacShaKeyFor(keyBytes);
     }

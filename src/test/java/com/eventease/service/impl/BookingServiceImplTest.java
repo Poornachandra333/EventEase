@@ -14,6 +14,7 @@ import com.eventease.enums.BookingStatus;
 import com.eventease.enums.EventStatus;
 import com.eventease.enums.PaymentStatus;
 import com.eventease.exception.InsufficientTicketsException;
+import com.eventease.exception.InvalidBookingException;
 import com.eventease.event.BookingEventProducer;
 import com.eventease.mapper.BookingMapper;
 import com.eventease.repository.BookingRepository;
@@ -36,6 +37,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -45,6 +47,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.ArgumentMatchers.anyInt;
 
 @ExtendWith(MockitoExtension.class)
 class BookingServiceImplTest {
@@ -174,6 +177,61 @@ class BookingServiceImplTest {
     }
 
     @Test
+    @DisplayName("Cancellation locks the booking before restoring inventory")
+    void cancelBooking_locksBookingBeforeReleasingInventory() {
+        Booking booking = Booking.builder()
+                .id(71L)
+                .bookingReference("EE-CANCEL1")
+                .user(user)
+                .status(BookingStatus.CONFIRMED)
+                .totalAmount(new BigDecimal("998.00"))
+                .build();
+        BookingItem item = BookingItem.builder()
+                .id(5L)
+                .ticketType(ticketType)
+                .quantity(2)
+                .priceAtBookingTime(ticketType.getPrice())
+                .build();
+        booking.addItem(item);
+
+        given(userRepository.findByEmail(user.getEmail())).willReturn(Optional.of(user));
+        given(bookingRepository.findWithLockById(booking.getId())).willReturn(Optional.of(booking));
+        given(bookingRepository.save(booking)).willReturn(booking);
+        given(bookingMapper.toResponse(booking)).willReturn(
+                BookingResponse.builder().id(booking.getId()).status(BookingStatus.CANCELLED).build());
+
+        BookingResponse response = bookingService.cancelBooking(user.getEmail(), booking.getId());
+
+        assertThat(response.getStatus()).isEqualTo(BookingStatus.CANCELLED);
+        verify(bookingRepository).findWithLockById(booking.getId());
+        verify(bookingRepository, never()).findById(booking.getId());
+        verify(ticketInventoryRepository).release(ticketType.getId(), 2);
+    }
+
+    @Test
+    @DisplayName("A serialized repeat cancellation does not release inventory a second time")
+    void cancelBooking_doesNotReleaseInventoryWhenAlreadyCancelled() {
+        Booking booking = Booking.builder()
+                .id(72L)
+                .bookingReference("EE-CANCEL2")
+                .user(user)
+                .status(BookingStatus.CANCELLED)
+                .totalAmount(BigDecimal.ZERO)
+                .build();
+        given(userRepository.findByEmail(user.getEmail())).willReturn(Optional.of(user));
+        given(bookingRepository.findWithLockById(booking.getId())).willReturn(Optional.of(booking));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> bookingService.cancelBooking(user.getEmail(), booking.getId()))
+                .isInstanceOf(InvalidBookingException.class)
+                .hasMessage("Booking is already cancelled");
+
+        verify(bookingRepository).findWithLockById(booking.getId());
+        verify(ticketInventoryRepository, never()).release(anyLong(), anyInt());
+        verify(bookingEventProducer, never()).publishBookingCancelled(any());
+    }
+
+    @Test
     @DisplayName("Payment retry for an existing successful payment returns the existing result without reprocessing")
     void initiatePayment_returnsExistingSuccessWhenAlreadyProcessed() {
         PaymentRepository paymentRepository = org.mockito.Mockito.mock(PaymentRepository.class);
@@ -231,5 +289,57 @@ class BookingServiceImplTest {
         assertThat(result.getPaymentOrderId()).isEqualTo(existingPayment.getOrderId());
         assertThat(result.getPaymentStatus()).isEqualTo(PaymentStatus.SUCCESS);
         org.mockito.Mockito.verify(paymentGatewayServiceMock, never()).initiatePayment(any(), any());
+    }
+
+    @Test
+    @DisplayName("Failed payment cancels the booking and restores reserved inventory")
+    void initiatePayment_marksBookingCancelledAndReleasesInventoryWhenGatewayDeclines() {
+        PaymentRepository paymentRepository = org.mockito.Mockito.mock(PaymentRepository.class);
+        BookingRepository bookingRepositoryMock = org.mockito.Mockito.mock(BookingRepository.class);
+        UserRepository userRepositoryMock = org.mockito.Mockito.mock(UserRepository.class);
+        TicketInventoryRepository ticketInventoryRepositoryMock =
+                org.mockito.Mockito.mock(TicketInventoryRepository.class);
+        PaymentGatewayService paymentGatewayServiceMock =
+                org.mockito.Mockito.mock(PaymentGatewayService.class);
+        BookingEventProducer bookingEventProducerMock =
+                org.mockito.Mockito.mock(BookingEventProducer.class);
+        BookingMapper bookingMapperMock = org.mockito.Mockito.mock(BookingMapper.class);
+        PaymentServiceImpl paymentService = new PaymentServiceImpl(
+                paymentRepository,
+                bookingRepositoryMock,
+                userRepositoryMock,
+                ticketInventoryRepositoryMock,
+                paymentGatewayServiceMock,
+                bookingEventProducerMock,
+                bookingMapperMock);
+
+        Booking booking = Booking.builder()
+                .id(73L)
+                .bookingReference("EE-PAYFAIL")
+                .user(user)
+                .status(BookingStatus.PENDING_PAYMENT)
+                .totalAmount(new BigDecimal("998.00"))
+                .build();
+        BookingItem item = BookingItem.builder()
+                .id(6L)
+                .ticketType(ticketType)
+                .quantity(2)
+                .priceAtBookingTime(ticketType.getPrice())
+                .build();
+        booking.addItem(item);
+        BookingResponse response = new BookingResponse();
+
+        given(bookingRepositoryMock.findWithLockById(booking.getId())).willReturn(Optional.of(booking));
+        given(userRepositoryMock.findByEmail(user.getEmail())).willReturn(Optional.of(user));
+        given(paymentRepository.findByBookingId(booking.getId())).willReturn(Optional.empty());
+        given(paymentGatewayServiceMock.initiatePayment("PAY-EE-PAYFAIL", booking.getTotalAmount()))
+                .willReturn(Map.of("status", "FAILED", "errorMessage", "Payment declined"));
+        given(bookingMapperMock.toResponse(booking)).willReturn(response);
+
+        BookingResponse result = paymentService.initiatePayment(booking.getId(), user.getEmail());
+
+        assertThat(booking.getStatus()).isEqualTo(BookingStatus.CANCELLED);
+        assertThat(result.getPaymentStatus()).isEqualTo(PaymentStatus.FAILED);
+        verify(ticketInventoryRepositoryMock).release(ticketType.getId(), 2);
     }
 }

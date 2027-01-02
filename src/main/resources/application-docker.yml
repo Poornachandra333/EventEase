@@ -1,25 +1,30 @@
 server:
-  port: 8080
+  port: ${PORT:${SERVER_PORT:8080}}
   servlet:
     context-path: /
 
+logging:
+  pattern:
+    level: "%5p [corr=%X{correlationId}]"
+
 spring:
   ai:
-    openai:
-      api-key: ${OPENAI_API_KEY:}
-      chat:
-        enabled: ${AI_ENABLED:false}
-        options:
-          model: gpt-4o-mini
+    model:
+      chat: ${AI_CHAT_MODEL:none}
       embedding:
-        enabled: ${AI_ENABLED:false}
-      image:
-        enabled: ${AI_ENABLED:false}
-      audio:
-        transcription:
-          enabled: ${AI_ENABLED:false}
-        speech:
-          enabled: ${AI_ENABLED:false}
+        text: ${AI_EMBEDDING_MODEL:none}
+    google:
+      genai:
+        api-key: ${GEMINI_API_KEY:}
+        chat:
+          options:
+            model: ${GEMINI_CHAT_MODEL:gemini-2.5-flash}
+        embedding:
+          api-key: ${GEMINI_API_KEY:}
+          text:
+            options:
+              model: ${GEMINI_EMBEDDING_MODEL:gemini-embedding-001}
+              dimensions: ${GEMINI_EMBEDDING_DIMENSIONS:768}
   application:
     name: EventEase
 
@@ -46,6 +51,9 @@ spring:
     redis:
       host: ${REDIS_HOST:redis}
       port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      ssl:
+        enabled: ${REDIS_SSL:false}
       timeout: 2000ms
 
   # Cache Configuration
@@ -69,13 +77,36 @@ spring:
         spring.json.trusted.packages: com.eventease.event
 
 app:
+  kafka:
+    enabled: ${APP_KAFKA_ENABLED:true}
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000}
+  admin:
+    email: ${ADMIN_EMAIL:admin@eventease.com}
+    name: ${ADMIN_NAME:EventEase Admin}
+    password: ${ADMIN_PASSWORD}
   event-service:
     url: ${EVENT_SERVICE_URL:http://event-service:8082}
+    connect-timeout: ${EVENT_SERVICE_CONNECT_TIMEOUT:2s}
+    read-timeout: ${EVENT_SERVICE_READ_TIMEOUT:3s}
   jwt:
     secret: ${JWT_SECRET}
   rate-limit:
-    authenticated-rpm: ${RATE_LIMIT_AUTH_RPM:20}
-    anonymous-rpm: ${RATE_LIMIT_ANON_RPM:10}
+    window: ${RATE_LIMIT_WINDOW:60s}
+    auth: ${RATE_LIMIT_AUTH_LIMIT:10}
+    registration: ${RATE_LIMIT_REGISTRATION_LIMIT:5}
+    public-catalog: ${RATE_LIMIT_PUBLIC_LIMIT:120}
+    ai: ${RATE_LIMIT_AI_LIMIT:8}
+    booking-payment: ${RATE_LIMIT_BOOKING_LIMIT:20}
+    admin: ${RATE_LIMIT_ADMIN_LIMIT:60}
+    trusted-proxies: ${RATE_LIMIT_TRUSTED_PROXIES:}
+  rag:
+    chunk-size: ${RAG_CHUNK_SIZE:1000}
+    chunk-overlap: ${RAG_CHUNK_OVERLAP:150}
+    max-document-characters: ${RAG_MAX_DOCUMENT_CHARACTERS:30000}
+    retrieval-limit: ${RAG_RETRIEVAL_LIMIT:5}
+    minimum-similarity: ${RAG_MINIMUM_SIMILARITY:0.35}
+    embedding-profile: ${GEMINI_EMBEDDING_MODEL:gemini-embedding-001}/${GEMINI_EMBEDDING_DIMENSIONS:768}
 
 springdoc:
   api-docs:
@@ -108,6 +139,13 @@ resilience4j:
         wait-duration-in-open-state: 30s
         permitted-number-of-calls-in-half-open-state: 3
         sliding-window-type: COUNT_BASED
+      eventCatalog:
+        register-health-indicator: true
+        sliding-window-size: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 15s
+        permitted-number-of-calls-in-half-open-state: 2
+        sliding-window-type: COUNT_BASED
   retry:
     instances:
       paymentService:
@@ -116,3 +154,9 @@ resilience4j:
         retry-exceptions:
           - java.io.IOException
           - java.util.concurrent.TimeoutException
+      eventCatalog:
+        max-attempts: 2
+        wait-duration: 200ms
+        retry-exceptions:
+          - org.springframework.web.client.ResourceAccessException
+          - org.springframework.web.client.HttpServerErrorException

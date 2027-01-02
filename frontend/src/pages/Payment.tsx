@@ -37,9 +37,15 @@ const Payment: React.FC = () => {
     setError('');
     
     try {
-      await initiatePayment(Number(bookingId));
-      setPaymentSuccess(true);
-      // Wait a moment then maybe redirect or just show success state
+      const result = await initiatePayment(Number(bookingId));
+      setBooking(result);
+      if (result.status === 'CONFIRMED' && result.paymentStatus === 'SUCCESS') {
+        setPaymentSuccess(true);
+      } else if (result.paymentStatus === 'FAILED') {
+        setError('Payment was declined. This booking was cancelled and its tickets released. Create a new booking to try again.');
+      } else {
+        setError('Payment could not be confirmed. Check your booking status before trying again.');
+      }
     } catch (err: any) {
       setError(err.response?.data?.message || 'Payment processing failed. Please try again.');
     } finally {
@@ -104,6 +110,19 @@ const Payment: React.FC = () => {
     );
   }
 
+  if (booking.status === 'CANCELLED') {
+    return (
+      <div className="max-w-2xl mx-auto mt-12 p-6 bg-amber-50 text-amber-800 rounded-lg text-center">
+        <XCircle className="h-12 w-12 mx-auto mb-4" />
+        <h2 className="text-2xl font-bold mb-2">Booking Cancelled</h2>
+        <p>{error || 'This booking cannot be paid. Return to the event list to create a new booking.'}</p>
+        <Link to="/events" className="mt-6 inline-block bg-white text-amber-800 px-6 py-2 border border-amber-200 rounded hover:bg-amber-100">
+          Explore Events
+        </Link>
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-3xl mx-auto py-12 px-4">
       <div className="bg-white rounded-2xl shadow-lg border border-gray-100 overflow-hidden">
@@ -161,7 +180,7 @@ const Payment: React.FC = () => {
               <h4 className="text-base font-bold text-blue-900">Mock Payment System</h4>
               <p className="text-sm text-blue-700 mt-1">
                 This is a simulated payment gateway. No real money will be charged.
-                Clicking the button below will process a successful payment via the backend API.
+                The backend simulates payment success or failure.
               </p>
             </div>
           </div>

@@ -62,6 +62,7 @@ export interface BookingItemRequest {
 export interface CreateBookingRequest {
   eventId: number;
   items: BookingItemRequest[];
+  idempotencyKey?: string;
 }
 
 export interface BookingItemResponse {

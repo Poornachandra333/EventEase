@@ -96,7 +96,7 @@ public class BookingServiceImpl implements BookingService {
         String requestKey = normalizeRequestKey(request.getIdempotencyKey(), event.getId(), user.getId(), request.getItems());
         Booking existingBooking = bookingRepository.findByUserIdAndRequestKey(user.getId(), requestKey).orElse(null);
         if (existingBooking != null) {
-            log.info("Duplicate booking request detected for user {} event {} requestKey {}. Returning existing booking {}.", userEmail, event.getId(), requestKey, existingBooking.getBookingReference());
+            log.info("Duplicate booking request detected; returning the existing booking");
             return bookingMapper.toResponse(existingBooking);
         }
 
@@ -148,14 +148,13 @@ public class BookingServiceImpl implements BookingService {
         try {
             savedBooking = bookingRepository.saveAndFlush(booking);
         } catch (DataIntegrityViolationException e) {
-            log.warn("Concurrent booking duplicate detected for user {} event {} requestKey {}. Looking up the persisted booking.",
-                    userEmail, event.getId(), requestKey);
+            log.warn("Concurrent duplicate booking request detected; checking the persisted booking");
             Booking persistedBooking = bookingRepository.findByUserIdAndRequestKey(user.getId(), requestKey)
                     .orElseThrow(() -> new IllegalStateException("Booking duplicate detected but no persisted booking found for request key: " + requestKey, e));
             return bookingMapper.toResponse(persistedBooking);
         }
 
-        log.info("Booking created: {} for user: {} event: {}", savedBooking.getBookingReference(), userEmail, event.getTitle());
+        log.info("Booking created successfully");
 
         // Publish Kafka event asynchronously — does not affect booking transaction
         BookingCreatedEvent kafkaEvent = BookingCreatedEvent.builder()
@@ -218,7 +217,7 @@ public class BookingServiceImpl implements BookingService {
         User requester = userRepository.findByEmail(userEmail)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with email: " + userEmail));
 
-        Booking booking = bookingRepository.findById(bookingId)
+        Booking booking = bookingRepository.findWithLockById(bookingId)
                 .orElseThrow(() -> new ResourceNotFoundException("Booking not found with ID: " + bookingId));
 
         if (!booking.getUser().getId().equals(requester.getId()) && requester.getRole() != Role.ADMIN) {
@@ -241,7 +240,7 @@ public class BookingServiceImpl implements BookingService {
 
         Booking cancelledBooking = bookingRepository.save(booking);
 
-        log.info("Booking cancelled: {} by user: {}", booking.getBookingReference(), userEmail);
+        log.info("Booking cancelled successfully");
 
         // Publish Kafka cancellation event asynchronously
         BookingCancelledEvent kafkaEvent = BookingCancelledEvent.builder()

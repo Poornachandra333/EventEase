@@ -11,9 +11,14 @@ export interface ChatRequest {
 
 export interface ChatResponse {
   response: string;
+  sources: Array<{
+    sourceId: string;
+    title: string;
+    documentType: string;
+  }>;
 }
 
-export const sendChatMessage = async (messages: ChatMessage[]): Promise<string> => {
+export const sendChatMessage = async (messages: ChatMessage[]): Promise<ChatResponse> => {
   const response = await axiosInstance.post<ChatResponse>('/ai/chat', { messages });
-  return response.data.response;
+  return response.data;
 };
